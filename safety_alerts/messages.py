@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from .closings import PAGE_URL as CLOSINGS_URL
+from .closings import Closing
 from .forecast import Outlook, describe_spans
 from .ncdot import MAP_URL, RoadEvent, summarise
 from .nws import Alert, Rating
@@ -176,6 +178,49 @@ def _road_names(events: list[RoadEvent], limit: int = 6) -> str:
     return ", ".join(roads[:limit]) + extra
 
 
+def _closing_line(closing: Closing, was: str | None = None) -> str:
+    changed = f" (was: {was})" if was else ""
+    if closing.watched:
+        return f"⭐ *{closing.name}:* {closing.status_text}{changed}"
+    return f"• {closing.name}: {closing.status_text}{changed}"
+
+
+def _as_of(generated: datetime | None, tz) -> str:
+    if generated is None:
+        return ""
+    local = generated.astimezone(tz)
+    return f" as of {fmt_clock(local)} {local:%a}"
+
+
+def school_closings(items: list[tuple[Closing, str | None]], cfg: dict, generated: datetime | None, tz) -> str:
+    """One message for the entries that are new or whose status changed."""
+    new = sum(1 for _, was in items if was is None)
+    counts = " · ".join(part for part in (f"{new} new" if new else "", f"{len(items) - new} changed" if len(items) > new else "") if part)
+    limit = cfg["closings"]["max_listed"]
+    lines = [f"🏫 *School closings and delays* — {counts} (WLOS)"]
+    lines += [_closing_line(closing, was) for closing, was in items[:limit]]
+    if len(items) > limit:
+        lines.append(f"• plus {len(items) - limit} more")
+    lines.append(f"<{CLOSINGS_URL}|Full list on WLOS>{_as_of(generated, tz)}")
+    return "\n".join(lines)
+
+
+def _closings_lines(closings: dict | None, cfg: dict, tz) -> list[str]:
+    """`closings` is {"entries": [...], "generated": datetime}, or None when unavailable."""
+    label = "🏫 *School closings and delays (WLOS):*"
+    if closings is None:
+        return [f"{label} unavailable"]
+    entries = closings["entries"]
+    if not entries:
+        return [f"{label} none listed"]
+    limit = min(cfg["closings"]["max_listed"], 12)
+    lines = [f"{label} {len(entries)} listed{_as_of(closings['generated'], tz)}"]
+    lines += [_closing_line(closing) for closing in entries[:limit]]
+    if len(entries) > limit:
+        lines.append(f"• plus {len(entries) - limit} more (<{CLOSINGS_URL}|full list on WLOS>)")
+    return lines
+
+
 _ALERTS_DOWN = "🔔 *Active alerts:* unavailable (NWS feed error)"
 
 
@@ -246,6 +291,7 @@ def brief(
     sections: list[Section] | None,
     as_of: str,
     roads: dict | None | bool = False,
+    closings: dict | None | bool = False,
 ) -> str:
     local = now.astimezone(tz)
     if kind == "status":
@@ -260,6 +306,8 @@ def brief(
         [_ALERTS_DOWN] if active is None else _alert_lines(active, now, tz),
         _forecast_lines(outlook, hours, tz),
     ]
+    if closings is not False:  # False = school closings source not in use
+        parts.append(_closings_lines(closings, cfg, tz))
     if roads is not False:  # False = NCDOT source not in use
         parts.append(_road_lines(roads, cfg, now))
     if cfg["parkway"].get("enabled"):
@@ -298,6 +346,10 @@ def guide(cfg: dict) -> str:
     if cfg.get("ncdot", {}).get("enabled"):
         lines.append(f"🚧 *Road closure* — NCDOT reports a road in {county} closed by weather or an incident.")
         lines.append("🧊 *Road conditions* — NCDOT's snow and ice report for the county has changed.")
+    if cfg.get("closings", {}).get("enabled"):
+        watch = cfg["closings"].get("watch", [])
+        starred = f" ⭐ marks {' and '.join(watch)}." if watch else ""
+        lines.append(f"🏫 *School closings* — area schools reporting a closing or delay to WLOS, one thread per day.{starred}")
     if cfg["parkway"].get("enabled"):
         lines.append("🚧 *Parkway* — a Blue Ridge Parkway section around Asheville has opened or closed.")
     lines += [

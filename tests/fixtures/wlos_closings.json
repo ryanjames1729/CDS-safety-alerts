@@ -1,0 +1,23 @@
+{
+  "generated": "2026-12-17T15:48:49.0457775Z",
+  "bladeQueryItem": [
+    {
+      "group": "Public Schools",
+      "name": "Graham County Schools",
+      "statusName": "CLOSINGS AT 10AM",
+      "rowNum": 1
+    },
+    {
+      "group": "Public Schools",
+      "name": "Transylvania County Schools",
+      "statusName": "CLOSINGS AT 11AM",
+      "rowNum": 2
+    },
+    {
+      "group": "Public Schools",
+      "name": "Yancey County Schools",
+      "statusName": "CLOSINGS 2 HOURS EARLY",
+      "rowNum": 3
+    }
+  ]
+}

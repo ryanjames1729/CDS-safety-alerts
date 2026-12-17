@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         monitor.poll_alerts(quiet=True)
         monitor.poll_parkway(quiet=True)
         monitor.poll_roads(quiet=True)
+        monitor.poll_closings(quiet=True)
         monitor.send_brief(args.brief, forced=True)
     else:
         monitor = Monitor(cfg, state, chat, ncdot_key=ncdot_key)
@@ -100,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.brief:
         events = state.get("events", {})
         print(f"Done. Tracking {len(events)} active alert(s); {len(chat.sent)} message(s) sent.", flush=True)
+    if isinstance(monitor.closings, dict):
+        print(f"WLOS school closings listed: {len(monitor.closings['entries'])}", flush=True)
     if isinstance(monitor.roads, dict):
         kinds = Counter(f"{e.kind}/{e.severity}{'/full closure' if e.full_closure else ''}" for e in monitor.roads["events"])
         print(f"NCDOT county events: {dict(kinds) or 'none'}", flush=True)

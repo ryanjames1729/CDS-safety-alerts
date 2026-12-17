@@ -129,6 +129,22 @@ ignore_roads = ["Blue Ridge Pkwy"]
 # not described.
 list_days = 7
 
+[closings]
+# School closings and delays that area schools report to WLOS
+# (https://wlos.com/weather/closings). New and changed entries are gathered
+# into one thread per day, with no ping.
+enabled = true
+url = "https://wlos.com/resources/ftptransfer/wlos/closings/cham-closings.json"
+# WLOS sorts entries into groups. Entries are kept when their group name
+# contains any of these words, which takes in public, charter and private
+# school groups and leaves out businesses, churches and the like.
+groups_containing = ["school"]
+# Listed first and starred, and enough on their own to send a brief.
+# Use the names exactly as WLOS shows them.
+watch = ["Buncombe County Schools", "Asheville City Schools"]
+# The most entries listed in one message or summary before "plus N more".
+max_listed = 25
+
 [briefs]
 # Both briefs are only sent when there is something to flag: an active act-now
 # or heads-up alert, snow or ice in the forecast, or freezing temperatures with

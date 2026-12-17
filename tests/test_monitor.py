@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from safety_alerts import forecast, messages, ncdot, nws, parkway
+from safety_alerts import closings, forecast, messages, ncdot, nws, parkway
 from safety_alerts.chat import Chat
 from safety_alerts.engine import Monitor
 from safety_alerts.util import SourceError, locate, parse_interval
@@ -482,6 +482,154 @@ class Roads(unittest.TestCase):
         self.assertNotIn("NCDOT", without)
 
 
+def closing_rows(*rows: tuple[str, str, str]) -> dict:
+    """A feed shaped like the real one: (group, name, status) per entry."""
+    items = [{"group": g, "name": n, "statusName": s, "rowNum": i} for i, (g, n, s) in enumerate(rows, 1)]
+    return {"generated": "2026-01-13T10:02:00.0457775Z", "bladeQueryItem": items}
+
+
+class SchoolClosings(unittest.TestCase):
+    def entries(self, *rows):
+        return closings.parse(closing_rows(*rows), CONFIG)
+
+    def test_parses_the_real_feed(self):
+        data = json.loads((FIXTURES / "wlos_closings.json").read_text())
+        entries, generated, skipped = closings.parse(data, CONFIG)
+        self.assertEqual([c.name for c in entries], ["Graham County Schools", "Transylvania County Schools", "Yancey County Schools"])
+        self.assertEqual(entries[0].group, "Public Schools")
+        self.assertEqual(entries[0].status_text, "Closings at 10AM")
+        self.assertEqual(entries[2].status_text, "Closings 2 hours early")
+        self.assertEqual(generated.year, 2026)
+        self.assertEqual(skipped, {})
+
+    def test_keeps_school_groups_and_stars_the_watched_districts(self):
+        entries, _, skipped = self.entries(
+            ("Businesses", "Acme Tire", "CLOSED"),
+            ("Private Schools", "Zion Academy", "2 HOUR DELAY"),
+            ("Public Schools", "Henderson County Schools", "CLOSED"),
+            ("Public Schools", "Buncombe County Schools", "2 HOUR DELAY"),
+            ("Charter Schools", "Evergreen Charter", "CLOSED"),
+            ("Churches", "First Baptist", "NO EVENING SERVICE"),
+        )
+        self.assertEqual(
+            [(c.name, c.watched) for c in entries],
+            [
+                ("Buncombe County Schools", True),
+                ("Evergreen Charter", False),
+                ("Zion Academy", False),
+                ("Henderson County Schools", False),
+            ],
+        )
+        self.assertEqual(skipped, {"Businesses": 1, "Churches": 1})
+
+    def test_accepts_the_other_layout_the_page_supports(self):
+        data = {"closingGroup": {"closingList": {"institution_name": "Asheville City Schools", "name": "Public Schools", "statusName": "Closed"}}}
+        entries, generated, _ = closings.parse(data, CONFIG)
+        self.assertEqual([(c.name, c.group, c.watched) for c in entries], [("Asheville City Schools", "Public Schools", True)])
+        self.assertIsNone(generated)
+
+    def test_empty_feed_is_no_closings_but_a_broken_one_is_an_error(self):
+        self.assertEqual(closings.parse({"generated": "2026-01-13T10:02:00Z"}, CONFIG)[0], [])
+        with self.assertRaises(SourceError):
+            closings.parse(["unexpected"], CONFIG)
+        with self.assertRaises(SourceError):
+            closings.parse({"bladeQueryItem": [{"title": "renamed fields"}]}, CONFIG)
+
+    def test_new_and_changed_entries_share_one_thread_per_day(self):
+        mon, chat, clock = monitor()
+        first, generated, _ = self.entries(
+            ("Public Schools", "Graham County Schools", "2 HOUR DELAY"),
+            ("Public Schools", "Buncombe County Schools", "2 HOUR DELAY"),
+        )
+        mon.process_closings(first, generated)
+        self.assertEqual(len(chat.sent), 1)
+        thread, text = chat.sent[0]
+        self.assertEqual(thread, "closings-2026-01-13")
+        self.assertIn("🏫 *School closings and delays* — 2 new (WLOS)", text)
+        self.assertLess(text.index("⭐ *Buncombe County Schools:* 2 hour delay"), text.index("• Graham County Schools: 2 hour delay"))
+        self.assertIn("as of 5:02 AM Tue", text)
+        self.assertNotIn("<users/all>", text)
+
+        mon.process_closings(first, generated)
+        self.assertEqual(len(chat.sent), 1, "nothing new, nothing posted")
+
+        clock.now += timedelta(minutes=30)
+        second, generated, _ = self.entries(
+            ("Public Schools", "Graham County Schools", "2 HOUR DELAY"),
+            ("Public Schools", "Buncombe County Schools", "CLOSED"),
+            ("Private Schools", "Zion Academy", "CLOSED"),
+        )
+        mon.process_closings(second, generated)
+        self.assertEqual(chat.sent[1][0], thread)
+        self.assertIn("1 new · 1 changed", chat.sent[1][1])
+        self.assertIn("⭐ *Buncombe County Schools:* Closed (was: 2 hour delay)", chat.sent[1][1])
+        self.assertIn("• Zion Academy: Closed", chat.sent[1][1])
+        self.assertNotIn("Graham", chat.sent[1][1])
+
+    def test_entry_that_blinks_out_and_back_is_not_reposted(self):
+        mon, chat, clock = monitor()
+        listed, generated, _ = self.entries(("Public Schools", "Graham County Schools", "CLOSED"))
+        mon.process_closings(listed, generated)
+        clock.now += timedelta(minutes=10)
+        mon.process_closings([], generated)
+        clock.now += timedelta(minutes=10)
+        mon.process_closings(listed, generated)
+        self.assertEqual(len(chat.sent), 1)
+        clock.now += timedelta(hours=7)
+        mon.process_closings([], generated)
+        clock.now += timedelta(hours=12)
+        mon.process_closings(listed, generated)
+        self.assertEqual(len(chat.sent), 2, "a new closing the next day posts again")
+
+    def test_long_lists_are_capped(self):
+        mon, chat, _ = monitor()
+        rows = [("Public Schools", f"District {n:02d}", "CLOSED") for n in range(40)]
+        listed, generated, _ = self.entries(*rows)
+        mon.process_closings(listed, generated)
+        self.assertIn("40 new", chat.sent[0][1])
+        self.assertIn("• plus 15 more", chat.sent[0][1])
+        self.assertLess(len(chat.sent[0][1]), 3900)
+
+    def test_failed_post_is_retried(self):
+        mon, chat, _ = monitor()
+        listed, generated, _ = self.entries(("Public Schools", "Graham County Schools", "CLOSED"))
+        chat.fail = True
+        mon.process_closings(listed, generated)
+        chat.fail = False
+        mon.process_closings(listed, generated)
+        self.assertEqual(len(chat.sent), 1)
+
+    def test_summary_section_and_brief_trigger(self):
+        mon, chat, _ = monitor()
+        mon.active = []
+        listed, generated, _ = self.entries(
+            ("Public Schools", "Graham County Schools", "CLOSED"), ("Public Schools", "Asheville City Schools", "2 HOUR DELAY")
+        )
+        mon.process_closings(listed, generated, quiet=True)
+        quiet_day = forecast.Outlook([forecast.Hour(NOW, 45, 5, "Sunny", "5 mph")], 45, 0.0, 0.0, 10)
+        with mock.patch.object(forecast, "fetch_outlook", return_value=quiet_day):
+            mon.send_brief("morning")
+        self.assertEqual(len(chat.sent), 1, "a watched district on the list is enough to send the brief")
+        text = chat.sent[0][1]
+        self.assertIn("🏫 *School closings and delays (WLOS):* 2 listed as of 5:02 AM Tue", text)
+        self.assertIn("⭐ *Asheville City Schools:* 2 hour delay", text)
+        tz = ZoneInfo("America/New_York")
+        none = messages.brief("status", CONFIG, NOW, tz, [], None, None, "", False, {"entries": [], "generated": None})
+        self.assertIn("(WLOS):* none listed", none)
+        down = messages.brief("status", CONFIG, NOW, tz, [], None, None, "", False, None)
+        self.assertIn("(WLOS):* unavailable", down)
+
+    def test_unwatched_closings_alone_do_not_send_a_brief(self):
+        mon, chat, _ = monitor()
+        mon.active = []
+        listed, generated, _ = self.entries(("Public Schools", "Graham County Schools", "CLOSED"))
+        mon.process_closings(listed, generated, quiet=True)
+        quiet_day = forecast.Outlook([forecast.Hour(NOW, 45, 5, "Sunny", "5 mph")], 45, 0.0, 0.0, 10)
+        with mock.patch.object(forecast, "fetch_outlook", return_value=quiet_day):
+            mon.send_brief("morning")
+        self.assertEqual(chat.sent, [])
+
+
 class Forecast(unittest.TestCase):
     def test_interval_parsing(self):
         start, end = parse_interval("2026-11-22T18:00:00+00:00/PT6H")
@@ -575,7 +723,7 @@ class Briefs(unittest.TestCase):
 class Guide(unittest.TestCase):
     def test_guide_explains_each_kind_of_message(self):
         text = messages.guide(CONFIG)
-        for icon in ("🚨", "⚠️", "🔄", "✅", "🚧", "🧊", "🌅", "📋", "🛠️"):
+        for icon in ("🚨", "⚠️", "🔄", "✅", "🚧", "🧊", "🏫", "🌅", "📋", "🛠️"):
             self.assertIn(icon, text)
         self.assertIn("summaries at 5 AM and 7 PM", text)
         self.assertIn("type `/update` for current conditions", text)

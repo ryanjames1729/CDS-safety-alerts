@@ -10,6 +10,7 @@ Posts weather and road-status alerts for Buncombe County to a Google Chat space,
 | ⚠️ **Heads up** | Watches, winter weather and wind advisories, flood warnings, special weather statements | Immediately, no ping |
 | 🔄 **Updates** | An alert is extended, revised, or its storm polygon moves | Reply in the same thread |
 | ✅ **Ended** | An alert is cancelled or expires | Reply in the same thread |
+| 🏫 **School closings** | An area public, charter or private school reports a closing or delay to WLOS, or changes one. Buncombe County Schools and Asheville City Schools are starred and listed first | One thread per day, no ping |
 | 🚧 **Parkway** | A Blue Ridge Parkway section around Asheville opens or closes (Ox Creek Rd at milepost 375.7 to NC-191 at 393.6) | New message, no ping |
 | 🚧 **Road closure** | NCDOT reports a road in Buncombe County closed by weather or an incident; a reply follows when it reopens. Scheduled roadwork closures are only counted in summaries | New message, no ping |
 | 🧊 **Road conditions** | NCDOT's Snow & Ice report for Buncombe County changes (interstates, US/NC routes, secondary roads) | New message, no ping |
@@ -21,7 +22,7 @@ Posts weather and road-status alerts for Buncombe County to a Google Chat space,
 
 Tornado, severe thunderstorm and flash flood warnings are drawn as a polygon around the storm. The message says whether campus is inside it, and warnings that miss campus do not ping (a tornado warning anywhere in the county always does).
 
-Sources: [NWS alerts and forecast API](https://www.weather.gov/documentation/services-web-api), the [NPS Blue Ridge Parkway road closures page](https://www.nps.gov/blri/planyourvisit/roadclosures.htm), and the [NCDOT DriveNC API](https://www.drivenc.gov/developers/doc).
+Sources: [NWS alerts and forecast API](https://www.weather.gov/documentation/services-web-api), the [NPS Blue Ridge Parkway road closures page](https://www.nps.gov/blri/planyourvisit/roadclosures.htm), the [NCDOT DriveNC API](https://www.drivenc.gov/developers/doc), and the list on the [WLOS closings page](https://wlos.com/weather/closings).
 
 ## Setup
 
@@ -44,13 +45,14 @@ To let people type `/update` and `/help` in the Chat space instead, follow Part 
 
 ## Changing what gets posted
 
-Everything adjustable is in [`config.toml`](config.toml): which alert types are act-now or heads-up, who gets pinged, brief times and days, which NCDOT incidents are worth a message, and the Parkway milepost range. Edit the file on GitHub and commit; the next run uses it.
+Everything adjustable is in [`config.toml`](config.toml): which alert types are act-now or heads-up, who gets pinged, brief times and days, which NCDOT incidents are worth a message, which school districts are starred, and the Parkway milepost range. Edit the file on GitHub and commit; the next run uses it.
 
 ## Limits to know about
 
 - **This supplements, and does not replace, phone emergency alerts and a NOAA weather radio.** Alerts here can lag the official warning by several minutes, and the monitor depends on GitHub and Google both being up.
 - **The clock in [`chat-app/`](chat-app/README.md) is what makes it dependable.** GitHub's own scheduler started the 5-minute job only twice in the repository's first 21 hours. With the Apps Script clock, a run starts every 5 minutes and checks NWS every minute for four minutes; NCDOT and the Parkway are checked once per run. Without it, expect hours between checks.
 - **Silence is normal, so it does not prove the monitor is running.** On an ordinary day nothing is posted. To check, ask for a conditions update, or look at the *Actions* tab for recent *Safety alerts* runs. GitHub emails the repository owner when a run fails, and disables schedules in repositories with no activity for 60 days.
+- **School closings come from the file behind the WLOS page, not an official feed.** WLOS could change or move it without notice. If that happens the monitor posts a notice that the source is unreachable instead of reporting no closings. A school appears only if it has reported to WLOS.
 - The repository is public, so run logs and `config.toml` are visible to anyone. The webhook URL is not; it lives only in the repository secret.
 
 ## How it works
@@ -63,6 +65,7 @@ safety_alerts/
   forecast.py   campus hourly forecast, snow / ice / gust totals
   parkway.py    Blue Ridge Parkway road status
   ncdot.py      NCDOT closures, incidents and Snow & Ice road conditions
+  closings.py   school closings and delays reported to WLOS
   engine.py     what is new, updated or over; briefs; source health
   messages.py   wording of every message
   chat.py       Google Chat webhook

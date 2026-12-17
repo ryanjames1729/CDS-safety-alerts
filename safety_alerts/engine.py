@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import forecast, messages, ncdot, nws, parkway
+from . import closings, forecast, messages, ncdot, nws, parkway
 from .chat import Chat
 from .nws import Alert, Rating
 from .util import SourceError, now_utc, parse_time
@@ -33,6 +33,8 @@ class Monitor:
         self.ncdot_key = ncdot_key if cfg.get("ncdot", {}).get("enabled") else ""
         # False = NCDOT not in use, None = unreachable, else {"events", "conditions"}
         self.roads: dict | None | bool = False
+        # False = school closings not in use, None = unreachable, else {"entries", "generated"}
+        self.closings: dict | None | bool = False
         self.tz = ZoneInfo(cfg["site"]["timezone"])
         self.active: list[tuple[Alert, Rating]] | None = None  # None = NWS unreachable
         self.sections: list[parkway.Section] | None = None
@@ -237,6 +239,43 @@ class Monitor:
             if quiet or self._post(text, f"ncdot-conditions-{day}"):
                 saved["conditions"] = conditions
 
+    # --- school closings ----------------------------------------------------
+
+    def poll_closings(self, quiet: bool = False) -> None:
+        if not self.cfg.get("closings", {}).get("enabled"):
+            return
+        try:
+            entries, generated, skipped = closings.fetch(self.cfg)
+        except SourceError as exc:
+            self.closings = None
+            self._health("closings", "WLOS school closings", exc)
+            return
+        self._health("closings", "WLOS school closings", None)
+        if skipped:
+            print(f"WLOS closings: left out non-school groups {dict(skipped)}", flush=True)
+        self.process_closings(entries, generated, quiet)
+
+    def process_closings(self, entries: list[closings.Closing], generated: datetime | None, quiet: bool = False) -> None:
+        self.closings = {"entries": entries, "generated": generated}
+        now = self.clock()
+        known: dict = self.state.setdefault("closings", {"entries": {}})["entries"]
+
+        fresh = [(e, None) for e in entries if e.key not in known]
+        changed = [(e, known[e.key]["status_text"]) for e in entries if e.key in known and known[e.key]["status"] != e.status]
+        items = sorted(fresh + changed, key=lambda item: not item[0].watched)
+        if items and not quiet:
+            day = now.astimezone(self.tz).date().isoformat()
+            text = messages.school_closings(items, self.cfg, generated, self.tz)
+            if not self._post(text, f"closings-{day}"):
+                return  # nothing recorded, so the next run tries again
+
+        for entry in entries:
+            known[entry.key] = {"status": entry.status, "status_text": entry.status_text, "seen": _iso(now)}
+        # Remember entries for a while after they drop off the list, so one that
+        # blinks out and back does not post twice.
+        for key in [k for k, v in known.items() if now - (parse_time(v["seen"]) or now) > timedelta(hours=6)]:
+            del known[key]
+
     # --- briefs -------------------------------------------------------------
 
     def due_briefs(self) -> list[str]:
@@ -266,6 +305,7 @@ class Monitor:
         if not forced:
             # Scheduled briefs only go out when there is something to flag.
             alerting = any(rating.tier <= 2 for _, rating in self.active or [])
+            alerting = alerting or any(c.watched for c in (self.closings or {}).get("entries", []))
             if not alerting and outlook is None:
                 return  # cannot judge yet; try again on the next run
             if not alerting and not outlook.notable:
@@ -274,7 +314,7 @@ class Monitor:
                 return
 
         text = messages.brief(
-            kind, self.cfg, now, self.tz, self.active, outlook, self.sections, self.as_of, self.roads
+            kind, self.cfg, now, self.tz, self.active, outlook, self.sections, self.as_of, self.roads, self.closings
         )
         if kind == "status":
             self._post(text, f"status-{now:%Y%m%dT%H%M%S}")
@@ -289,6 +329,7 @@ class Monitor:
             self.poll_alerts(quiet=True)
             self.poll_parkway(quiet=True)
             self.poll_roads(quiet=True)
+            self.poll_closings(quiet=True)
             text = messages.startup(self.cfg, self.clock(), self.tz, self.active, self.sections, self.as_of)
             if self._post(text, "monitor-start"):
                 self.state["started"] = True
@@ -297,5 +338,6 @@ class Monitor:
         if full:
             self.poll_parkway()
             self.poll_roads()
+            self.poll_closings()
             for kind in self.due_briefs():
                 self.send_brief(kind)
